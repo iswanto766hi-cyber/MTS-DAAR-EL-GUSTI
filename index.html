@@ -24,18 +24,16 @@
   </script>
   <style>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
+    html, body {
       font-family: 'Plus Jakarta Sans', sans-serif;
       background-color: #04130f;
       color: #f8fafc;
       overflow-x: hidden;
+      overscroll-behavior-y: contain;
       margin: 0;
     }
 
     /* Lampu Lentera & Tali Fisika */
-    html, body {
-      overscroll-behavior-y: contain;
-    }
     #lantern-spotlight {
       background: radial-gradient(circle at 50% 18%, rgba(251, 191, 36, 0.34) 0%, rgba(16, 185, 129, 0.14) 36%, rgba(4, 19, 15, 0.96) 76%);
       transition: opacity 0.65s ease, transform 0.65s ease;
@@ -581,8 +579,8 @@
             <div class="flex flex-wrap gap-2">
               <input id="kas-desc" type="text" placeholder="Keterangan" class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
               <input id="kas-amount" type="number" placeholder="Nominal (Rp)" class="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white w-32" />
-              <button onclick="addKasEntry('in')" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">+ Masuk</button>
-              <button onclick="addKasEntry('out')" class="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold">- Keluar</button>
+              <button onclick="addKasEntry('in')" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">+ Masuk</button>
+              <button onclick="addKasEntry('out')" class="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold">- Keluar</button>
             </div>
           </div>
           <div id="class-kas-list" class="space-y-2"></div>
@@ -830,6 +828,30 @@
   </div>
 
   <script>
+    /* ==================== SAFE STORAGE WRAPPER ==================== */
+    const memoryStorage = {};
+    const safeStorage = {
+      getItem(key) {
+        try {
+          return window.localStorage.getItem(key);
+        } catch (e) {
+          return Object.prototype.hasOwnProperty.call(memoryStorage, key) ? memoryStorage[key] : null;
+        }
+      },
+      setItem(key, val) {
+        memoryStorage[key] = String(val);
+        try {
+          window.localStorage.setItem(key, String(val));
+        } catch (e) {}
+      },
+      removeItem(key) {
+        delete memoryStorage[key];
+        try {
+          window.localStorage.removeItem(key);
+        } catch (e) {}
+      }
+    };
+
     /* ==================== SUPABASE LIVE CONFIGURATION ==================== */
     const SUPABASE_URL = 'https://hxmeaoiqaeznksgywzah.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_IVC3lJcJmtL91Qfh5IQ2gA_Mo_Fyq4q';
@@ -864,6 +886,7 @@
     let unoBotTimer = null;
     let werewolfTimerInterval = null;
     let pendingCommentPhotos = {};
+    let fallbackSyncInterval = null;
 
     const EMOJI_PALETTE = ['😊','😂','❤️','👍','👏','🙏','🔥','🎉','✨','📚','🕌','🏆','🎲','♟️','🃏','🐺','😢','😮'];
     const NOTIF_TONES = [
@@ -899,7 +922,6 @@
       if (!sb) return;
       const pill = document.getElementById('cloud-status-pill');
       try {
-        // 1. Sync Users
         const { data: usersData, error: uErr } = await sb.from('portal_users').select('*');
         if (!uErr && usersData) {
           supabaseConnected = true;
@@ -921,12 +943,11 @@
             subject: u.subject || ''
           }));
           if (approvedUsers.length > 0) saveUsers(approvedUsers);
-          localStorage.setItem(STORE_KEYS.PENDING, JSON.stringify(pendingUsers));
+          safeStorage.setItem(STORE_KEYS.PENDING, JSON.stringify(pendingUsers));
         } else if (pill) {
           pill.textContent = '⚠️ Mode Lokal';
         }
 
-        // 2. Sync Social Posts
         const { data: postsData } = await sb.from('social_posts').select('*').order('created_at', { ascending: false });
         if (postsData && postsData.length > 0) {
           const mapped = postsData.map(p => ({
@@ -940,10 +961,9 @@
             comments: p.comments || [],
             createdAt: new Date(p.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
           }));
-          localStorage.setItem(STORE_KEYS.FEED, JSON.stringify(mapped));
+          safeStorage.setItem(STORE_KEYS.FEED, JSON.stringify(mapped));
         }
 
-        // 3. Sync Class & DM Messages
         const { data: msgsData } = await sb.from('portal_messages').select('*').order('created_at', { ascending: true });
         if (msgsData) {
           const classMap = { '7': [], '8': [], '9': [] };
@@ -974,71 +994,112 @@
               });
             }
           });
-          localStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(classMap));
-          localStorage.setItem(STORE_KEYS.DM, JSON.stringify(dmMap));
+          safeStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(classMap));
+          safeStorage.setItem(STORE_KEYS.DM, JSON.stringify(dmMap));
         }
 
-        // 4. Sync TU Settings & Records
         const { data: tariffData } = await sb.from('tu_settings').select('*').eq('id', 1).maybeSingle();
         if (tariffData) {
-          localStorage.setItem(STORE_KEYS.TU_TARIFF, JSON.stringify({
+          safeStorage.setItem(STORE_KEYS.TU_TARIFF, JSON.stringify({
             spp: Number(tariffData.spp_amount) || 150000,
             book: Number(tariffData.book_amount) || 450000
           }));
         }
-        const { data: tuRecs } = await sb.from('tu_records').select('*');
-        if (tuRecs) {
-          const recObj = {};
-          tuRecs.forEach(r => {
-            recObj[r.username] = { sppStatus: r.spp_status, bookStatus: r.book_status, note: r.note };
+
+        const { data: tuData } = await sb.from('tu_records').select('*');
+        if (tuData) {
+          const recMap = {};
+          tuData.forEach(r => {
+            recMap[r.username] = {
+              sppStatus: r.spp_status || 'BELUM',
+              bookStatus: r.book_status || 'BELUM',
+              note: r.note || ''
+            };
           });
-          localStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify(recObj));
+          safeStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify(recMap));
         }
       } catch (err) {
-        console.warn('Sync Supabase:', err);
+        if (pill) pill.textContent = '⚠️ Mode Lokal';
       }
+    }
+
+    function startHttpPollingFallback() {
+      if (fallbackSyncInterval || !sb) return;
+      fallbackSyncInterval = setInterval(async () => {
+        try {
+          await syncAllFromSupabase();
+          if (currentUser) {
+            renderSocialFeed();
+            renderClassChat();
+            renderDmMessages();
+          }
+          if (activeGameRoom && activeGameRoom.roomCode) {
+            const { data: room } = await sb.from('game_rooms').select('*').eq('room_code', activeGameRoom.roomCode).maybeSingle();
+            if (room) {
+              activeGameRoom.players = room.players || activeGameRoom.players;
+              activeGameRoom.state = room.game_state || activeGameRoom.state;
+              activeGameRoom.chat = room.chat || activeGameRoom.chat;
+              renderActiveGameBoard();
+              renderRoomChat();
+            }
+          }
+        } catch (e) {}
+      }, 4500);
     }
 
     function initSupabaseRealtime() {
       if (!sb) return;
-      sb.channel('mts-daar-el-gusti-live')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'social_posts' }, async () => {
-          await syncAllFromSupabase();
-          if (currentUser) renderSocialFeed();
-        })
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'portal_messages' }, async (payload) => {
-          await syncAllFromSupabase();
-          if (currentUser && payload.new.sender_username !== currentUser.username) {
-            playSfx('notify');
-            if (payload.new.is_announcement) {
-              showToast(`📢 Pengumuman baru dari ${payload.new.sender_name}!`, 'warn');
-            } else {
-              showToast(`💬 Pesan baru dari ${payload.new.sender_name}`, 'info');
+      const isCanvasSandbox = window.location.protocol === 'blob:' || window.location.hostname.includes('scf.usercontent.goog');
+      if (isCanvasSandbox || typeof WebSocket === 'undefined') {
+        startHttpPollingFallback();
+        return;
+      }
+      try {
+        sb.channel('mts-daar-el-gusti-live')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'social_posts' }, async () => {
+            await syncAllFromSupabase();
+            if (currentUser) renderSocialFeed();
+          })
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'portal_messages' }, async (payload) => {
+            await syncAllFromSupabase();
+            if (currentUser && payload.new.sender_username !== currentUser.username) {
+              playSfx('notify');
+              if (payload.new.is_announcement) {
+                showToast(`📢 Pengumuman baru dari ${payload.new.sender_name}!`, 'warn');
+              } else {
+                showToast(`💬 Pesan baru dari ${payload.new.sender_name}`, 'info');
+              }
             }
-          }
-          if (currentUser) {
-            renderClassChat();
-            renderDmMessages();
-          }
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'tu_records' }, async () => {
-          await syncAllFromSupabase();
-          if (currentUser) renderTuSection();
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'portal_users' }, async () => {
-          await syncAllFromSupabase();
-          if (currentUser && currentUser.role === 'headmaster') renderUserManagement();
-        })
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'game_rooms' }, (payload) => {
-          if (activeGameRoom && activeGameRoom.roomCode && payload.new.room_code === activeGameRoom.roomCode) {
-            activeGameRoom.players = payload.new.players || activeGameRoom.players;
-            activeGameRoom.state = payload.new.game_state || activeGameRoom.state;
-            activeGameRoom.chat = payload.new.chat || activeGameRoom.chat;
-            renderActiveGameBoard();
-            renderRoomChat();
-          }
-        })
-        .subscribe();
+            if (currentUser) {
+              renderClassChat();
+              renderDmMessages();
+            }
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'tu_records' }, async () => {
+            await syncAllFromSupabase();
+            if (currentUser) renderTuSection();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'portal_users' }, async () => {
+            await syncAllFromSupabase();
+            if (currentUser && currentUser.role === 'headmaster') renderUserManagement();
+          })
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'game_rooms' }, (payload) => {
+            if (activeGameRoom && activeGameRoom.roomCode && payload.new.room_code === activeGameRoom.roomCode) {
+              activeGameRoom.players = payload.new.players || activeGameRoom.players;
+              activeGameRoom.state = payload.new.game_state || activeGameRoom.state;
+              activeGameRoom.chat = payload.new.chat || activeGameRoom.chat;
+              renderActiveGameBoard();
+              renderRoomChat();
+            }
+          })
+          .subscribe((status) => {
+            if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+              startHttpPollingFallback();
+            }
+          });
+      } catch (err) {
+        startHttpPollingFallback();
+      }
     }
 
     async function pushGameRoomToSupabase() {
@@ -1058,7 +1119,7 @@
     /* ==================== WEB AUDIO SFX & NOTIFICATIONS ==================== */
     function playSfx(type = 'click') {
       try {
-        const tonePref = localStorage.getItem(STORE_KEYS.NOTIF_TONE) || 'chime';
+        const tonePref = safeStorage.getItem(STORE_KEYS.NOTIF_TONE) || 'chime';
         if (type === 'notify' && tonePref === 'mute') return;
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
@@ -1140,7 +1201,7 @@
 
     function openNotifSettingsModal() {
       playSfx('click');
-      const currentTone = localStorage.getItem(STORE_KEYS.NOTIF_TONE) || 'chime';
+      const currentTone = safeStorage.getItem(STORE_KEYS.NOTIF_TONE) || 'chime';
       const list = document.getElementById('notif-tone-list');
       list.innerHTML = NOTIF_TONES.map(t => `
         <button type="button" onclick="selectNotifTone('${t.id}')"
@@ -1153,7 +1214,7 @@
     }
 
     function selectNotifTone(toneId) {
-      localStorage.setItem(STORE_KEYS.NOTIF_TONE, toneId);
+      safeStorage.setItem(STORE_KEYS.NOTIF_TONE, toneId);
       playSfx('notify');
       openNotifSettingsModal();
     }
@@ -1170,9 +1231,9 @@
 
     function seedInitialData() {
       const legacyDummyUsernames = new Set(['wali7', 'santri7a', 'santri8a', 'santri9a']);
-      const existingRaw = localStorage.getItem(STORE_KEYS.USERS);
+      const existingRaw = safeStorage.getItem(STORE_KEYS.USERS);
       if (!existingRaw) {
-        localStorage.setItem(STORE_KEYS.USERS, JSON.stringify(CORE_USERS));
+        safeStorage.setItem(STORE_KEYS.USERS, JSON.stringify(CORE_USERS));
       } else {
         try {
           const parsed = JSON.parse(existingRaw);
@@ -1187,16 +1248,16 @@
               filtered.unshift(core);
             }
           });
-          localStorage.setItem(STORE_KEYS.USERS, JSON.stringify(filtered));
+          safeStorage.setItem(STORE_KEYS.USERS, JSON.stringify(filtered));
         } catch (e) {
-          localStorage.setItem(STORE_KEYS.USERS, JSON.stringify(CORE_USERS));
+          safeStorage.setItem(STORE_KEYS.USERS, JSON.stringify(CORE_USERS));
         }
       }
-      if (!localStorage.getItem(STORE_KEYS.PENDING)) {
-        localStorage.setItem(STORE_KEYS.PENDING, JSON.stringify([]));
+      if (!safeStorage.getItem(STORE_KEYS.PENDING)) {
+        safeStorage.setItem(STORE_KEYS.PENDING, JSON.stringify([]));
       }
-      if (!localStorage.getItem(STORE_KEYS.FEED)) {
-        localStorage.setItem(STORE_KEYS.FEED, JSON.stringify([
+      if (!safeStorage.getItem(STORE_KEYS.FEED)) {
+        safeStorage.setItem(STORE_KEYS.FEED, JSON.stringify([
           {
             id: 'post-1',
             authorName: 'H. Cecep Gusti Jaya, S.IP., S.Pd.I',
@@ -1210,14 +1271,14 @@
           }
         ]));
       }
-      if (!localStorage.getItem(STORE_KEYS.TU_TARIFF)) {
-        localStorage.setItem(STORE_KEYS.TU_TARIFF, JSON.stringify({ spp: 150000, book: 450000 }));
+      if (!safeStorage.getItem(STORE_KEYS.TU_TARIFF)) {
+        safeStorage.setItem(STORE_KEYS.TU_TARIFF, JSON.stringify({ spp: 150000, book: 450000 }));
       }
-      if (!localStorage.getItem(STORE_KEYS.TU_RECORDS)) {
-        localStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify({}));
+      if (!safeStorage.getItem(STORE_KEYS.TU_RECORDS)) {
+        safeStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify({}));
       }
-      if (!localStorage.getItem(STORE_KEYS.SCHEDULE)) {
-        localStorage.setItem(STORE_KEYS.SCHEDULE, JSON.stringify({
+      if (!safeStorage.getItem(STORE_KEYS.SCHEDULE)) {
+        safeStorage.setItem(STORE_KEYS.SCHEDULE, JSON.stringify({
           '7': [
             { day: 'Senin', time: '07:30 - 09:00', subject: 'Al-Qur’an Hadits' },
             { day: 'Selasa', time: '09:15 - 10:45', subject: 'Matematika' }
@@ -1226,8 +1287,8 @@
           '9': [{ day: 'Senin', time: '07:30 - 09:00', subject: 'Fiqih Ibadah' }]
         }));
       }
-      if (!localStorage.getItem(STORE_KEYS.KAS)) {
-        localStorage.setItem(STORE_KEYS.KAS, JSON.stringify({
+      if (!safeStorage.getItem(STORE_KEYS.KAS)) {
+        safeStorage.setItem(STORE_KEYS.KAS, JSON.stringify({
           '7': [{ id: 'k1', desc: 'Saldo Awal Kas Kelas 7', amount: 250000, type: 'in' }],
           '8': [{ id: 'k2', desc: 'Saldo Awal Kas Kelas 8', amount: 300000, type: 'in' }],
           '9': [{ id: 'k3', desc: 'Saldo Awal Kas Kelas 9', amount: 420000, type: 'in' }]
@@ -1235,8 +1296,8 @@
       }
     }
 
-    function getUsers() { return JSON.parse(localStorage.getItem(STORE_KEYS.USERS) || '[]'); }
-    function saveUsers(u) { localStorage.setItem(STORE_KEYS.USERS, JSON.stringify(u)); }
+    function getUsers() { return JSON.parse(safeStorage.getItem(STORE_KEYS.USERS) || '[]'); }
+    function saveUsers(u) { safeStorage.setItem(STORE_KEYS.USERS, JSON.stringify(u)); }
     function getRoleLabel(role) {
       const map = {
         headmaster: 'Kepala Madrasah',
@@ -1416,9 +1477,9 @@
           approved: false
         });
       }
-      const pending = JSON.parse(localStorage.getItem(STORE_KEYS.PENDING) || '[]');
+      const pending = JSON.parse(safeStorage.getItem(STORE_KEYS.PENDING) || '[]');
       pending.push({ fullName, username, password, role, classId, subject });
-      localStorage.setItem(STORE_KEYS.PENDING, JSON.stringify(pending));
+      safeStorage.setItem(STORE_KEYS.PENDING, JSON.stringify(pending));
       e.target.reset();
       switchAuthTab('login');
       showToast('Pendaftaran terkirim ke cloud! Menunggu persetujuan Kepala Madrasah.', 'success');
@@ -1596,7 +1657,7 @@
         });
         await syncAllFromSupabase();
       } else {
-        const posts = JSON.parse(localStorage.getItem(STORE_KEYS.FEED) || '[]');
+        const posts = JSON.parse(safeStorage.getItem(STORE_KEYS.FEED) || '[]');
         posts.unshift({
           id: 'post-' + Date.now(),
           authorName: currentUser.fullName,
@@ -1608,7 +1669,7 @@
           comments: [],
           createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
-        try { localStorage.setItem(STORE_KEYS.FEED, JSON.stringify(posts)); } catch (err) {}
+        safeStorage.setItem(STORE_KEYS.FEED, JSON.stringify(posts));
       }
 
       if (btn) { btn.disabled = false; btn.textContent = 'Posting Status'; }
@@ -1621,13 +1682,13 @@
 
     async function toggleLikePost(postId) {
       playSfx('click');
-      const posts = JSON.parse(localStorage.getItem(STORE_KEYS.FEED) || '[]');
+      const posts = JSON.parse(safeStorage.getItem(STORE_KEYS.FEED) || '[]');
       const post = posts.find(p => p.id === postId);
       if (!post) return;
       const idx = post.likes.indexOf(currentUser.username);
       if (idx >= 0) post.likes.splice(idx, 1);
       else post.likes.push(currentUser.username);
-      localStorage.setItem(STORE_KEYS.FEED, JSON.stringify(posts));
+      safeStorage.setItem(STORE_KEYS.FEED, JSON.stringify(posts));
       renderSocialFeed();
       if (sb && !postId.startsWith('post-')) {
         await sb.from('social_posts').update({ likes: post.likes }).eq('id', postId);
@@ -1645,12 +1706,12 @@
         finalImgUrl = await uploadMediaToSupabase(photoObj.rawFile, 'comments', 'jpg');
       }
 
-      const posts = JSON.parse(localStorage.getItem(STORE_KEYS.FEED) || '[]');
+      const posts = JSON.parse(safeStorage.getItem(STORE_KEYS.FEED) || '[]');
       const post = posts.find(p => p.id === postId);
       if (!post) return;
       post.comments.push({ author: currentUser.fullName, text: val, imageUrl: finalImgUrl });
       delete pendingCommentPhotos[postId];
-      try { localStorage.setItem(STORE_KEYS.FEED, JSON.stringify(posts)); } catch (e) {}
+      safeStorage.setItem(STORE_KEYS.FEED, JSON.stringify(posts));
       playSfx('notify');
       renderSocialFeed();
       if (sb && !postId.startsWith('post-')) {
@@ -1687,7 +1748,7 @@
 
     function renderSocialFeed() {
       const container = document.getElementById('social-feed-list');
-      const posts = JSON.parse(localStorage.getItem(STORE_KEYS.FEED) || '[]');
+      const posts = JSON.parse(safeStorage.getItem(STORE_KEYS.FEED) || '[]');
       container.innerHTML = posts.map(p => {
         const liked = (p.likes || []).includes(currentUser.username);
         const mediaHtml = p.mediaType === 'image'
@@ -1835,7 +1896,7 @@
             media_url: audioUrl
           });
         }
-        const all = JSON.parse(localStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
+        const all = JSON.parse(safeStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
         all[activeClassId] = all[activeClassId] || [];
         all[activeClassId].push({
           sender: currentUser.fullName,
@@ -1843,7 +1904,7 @@
           audioUrl,
           time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
-        localStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
+        safeStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
         renderClassChat();
       } else if (scope === 'dm' && activeDmPeer) {
         const key = [currentUser.username, activeDmPeer].sort().join('__');
@@ -1857,7 +1918,7 @@
             media_url: audioUrl
           });
         }
-        const all = JSON.parse(localStorage.getItem(STORE_KEYS.DM) || '{}');
+        const all = JSON.parse(safeStorage.getItem(STORE_KEYS.DM) || '{}');
         all[key] = all[key] || [];
         all[key].push({
           sender: currentUser.username,
@@ -1865,7 +1926,7 @@
           audioUrl,
           time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
-        localStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
+        safeStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
         renderDmMessages();
       } else if (scope === 'room' && activeGameRoom) {
         activeGameRoom.chat.push({ sender: currentUser.fullName, audioUrl });
@@ -1916,7 +1977,7 @@
         });
       }
 
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
       all[activeClassId] = all[activeClassId] || [];
       all[activeClassId].push({
         sender: currentUser.fullName,
@@ -1925,7 +1986,7 @@
         isAnnouncement: isAnn,
         time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
       });
-      localStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
+      safeStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
       inp.value = '';
       document.getElementById('class-msg-is-announcement').checked = false;
       updateChatSendButton('class');
@@ -1949,7 +2010,7 @@
             media_url: finalUrl
           });
         }
-        const all = JSON.parse(localStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
+        const all = JSON.parse(safeStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
         all[activeClassId] = all[activeClassId] || [];
         all[activeClassId].push({
           sender: currentUser.fullName,
@@ -1957,7 +2018,7 @@
           imageUrl: finalUrl,
           time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
-        localStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
+        safeStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
         playSfx('notify');
         renderClassChat();
       });
@@ -1978,7 +2039,7 @@
           media_url: videoUrl
         });
       }
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
       all[activeClassId] = all[activeClassId] || [];
       all[activeClassId].push({
         sender: currentUser.fullName,
@@ -1986,14 +2047,14 @@
         videoUrl,
         time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
       });
-      try { localStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all)); } catch (err) {}
+      safeStorage.setItem(STORE_KEYS.CLASS_CHAT, JSON.stringify(all));
       playSfx('notify');
       renderClassChat();
     }
 
     function renderClassChat() {
       const box = document.getElementById('class-chat-messages');
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.CLASS_CHAT) || '{}');
       const msgs = all[activeClassId] || [];
       box.innerHTML = msgs.length === 0
         ? `<p class="text-center text-xs text-slate-500 my-auto pt-12">Belum ada pesan di Kelas ${activeClassId}. Mulailah percakapan!</p>`
@@ -2022,17 +2083,17 @@
       const time = document.getElementById('sched-time').value.trim();
       const subject = document.getElementById('sched-subject').value.trim();
       if (!time || !subject) return;
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.SCHEDULE) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.SCHEDULE) || '{}');
       all[activeClassId] = all[activeClassId] || [];
       all[activeClassId].push({ day, time, subject });
-      localStorage.setItem(STORE_KEYS.SCHEDULE, JSON.stringify(all));
+      safeStorage.setItem(STORE_KEYS.SCHEDULE, JSON.stringify(all));
       document.getElementById('sched-time').value = '';
       document.getElementById('sched-subject').value = '';
       renderClassSchedule();
     }
 
     function renderClassSchedule() {
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.SCHEDULE) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.SCHEDULE) || '{}');
       const items = all[activeClassId] || [];
       document.getElementById('class-schedule-list').innerHTML = items.map(it => `
         <div class="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between">
@@ -2047,7 +2108,7 @@
 
     function renderClassAttendance() {
       const students = getUsers().filter(u => u.role === 'student' && u.classId === activeClassId);
-      const att = JSON.parse(localStorage.getItem(STORE_KEYS.ATTENDANCE) || '{}');
+      const att = JSON.parse(safeStorage.getItem(STORE_KEYS.ATTENDANCE) || '{}');
       document.getElementById('class-attendance-list').innerHTML = students.length === 0
         ? `<p class="text-xs text-slate-400">Belum ada data santri terdaftar pada Kelas ${activeClassId}.</p>`
         : students.map(s => {
@@ -2067,9 +2128,9 @@
     }
 
     function setAttendanceStatus(username, status) {
-      const att = JSON.parse(localStorage.getItem(STORE_KEYS.ATTENDANCE) || '{}');
+      const att = JSON.parse(safeStorage.getItem(STORE_KEYS.ATTENDANCE) || '{}');
       att[username] = status;
-      localStorage.setItem(STORE_KEYS.ATTENDANCE, JSON.stringify(att));
+      safeStorage.setItem(STORE_KEYS.ATTENDANCE, JSON.stringify(att));
       renderClassAttendance();
     }
 
@@ -2077,17 +2138,17 @@
       const desc = document.getElementById('kas-desc').value.trim();
       const amount = parseInt(document.getElementById('kas-amount').value, 10);
       if (!desc || !amount) return;
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.KAS) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.KAS) || '{}');
       all[activeClassId] = all[activeClassId] || [];
       all[activeClassId].push({ id: 'kas-' + Date.now(), desc, amount, type });
-      localStorage.setItem(STORE_KEYS.KAS, JSON.stringify(all));
+      safeStorage.setItem(STORE_KEYS.KAS, JSON.stringify(all));
       document.getElementById('kas-desc').value = '';
       document.getElementById('kas-amount').value = '';
       renderClassKas();
     }
 
     function renderClassKas() {
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.KAS) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.KAS) || '{}');
       const list = all[activeClassId] || [];
       let total = 0;
       list.forEach(item => { total += item.type === 'in' ? item.amount : -item.amount; });
@@ -2140,7 +2201,7 @@
           text
         });
       }
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.DM) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.DM) || '{}');
       all[key] = all[key] || [];
       all[key].push({
         sender: currentUser.username,
@@ -2148,7 +2209,7 @@
         text,
         time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
       });
-      localStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
+      safeStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
       inp.value = '';
       updateChatSendButton('dm');
       playSfx('notify');
@@ -2171,7 +2232,7 @@
             media_url: finalUrl
           });
         }
-        const all = JSON.parse(localStorage.getItem(STORE_KEYS.DM) || '{}');
+        const all = JSON.parse(safeStorage.getItem(STORE_KEYS.DM) || '{}');
         all[key] = all[key] || [];
         all[key].push({
           sender: currentUser.username,
@@ -2179,7 +2240,7 @@
           imageUrl: finalUrl,
           time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
-        localStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
+        safeStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
         playSfx('notify');
         renderDmMessages();
       });
@@ -2201,7 +2262,7 @@
           media_url: videoUrl
         });
       }
-      const all = JSON.parse(localStorage.getItem(STORE_KEYS.DM) || '{}');
+      const all = JSON.parse(safeStorage.getItem(STORE_KEYS.DM) || '{}');
       all[key] = all[key] || [];
       all[key].push({
         sender: currentUser.username,
@@ -2209,7 +2270,7 @@
         videoUrl,
         time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
       });
-      try { localStorage.setItem(STORE_KEYS.DM, JSON.stringify(all)); } catch (err) {}
+      safeStorage.setItem(STORE_KEYS.DM, JSON.stringify(all));
       playSfx('notify');
       renderDmMessages();
     }
@@ -2220,7 +2281,7 @@
       const box = document.getElementById('dm-messages-box');
       if (!peer) return;
       const key = [currentUser.username, activeDmPeer].sort().join('__');
-      const msgs = (JSON.parse(localStorage.getItem(STORE_KEYS.DM) || '{}'))[key] || [];
+      const msgs = (JSON.parse(safeStorage.getItem(STORE_KEYS.DM) || '{}'))[key] || [];
       box.innerHTML = msgs.length === 0
         ? `<p class="text-center text-xs text-slate-500 pt-12">Belum ada pesan pribadi dengan ${peer.fullName}.</p>`
         : msgs.map(m => {
@@ -2244,7 +2305,7 @@
     async function saveTuTariffSettings() {
       const spp = parseInt(document.getElementById('tu-set-spp').value, 10) || 150000;
       const book = parseInt(document.getElementById('tu-set-book').value, 10) || 450000;
-      localStorage.setItem(STORE_KEYS.TU_TARIFF, JSON.stringify({ spp, book }));
+      safeStorage.setItem(STORE_KEYS.TU_TARIFF, JSON.stringify({ spp, book }));
       if (sb) {
         await sb.from('tu_settings').upsert({ id: 1, spp_amount: spp, book_amount: book });
       }
@@ -2255,10 +2316,10 @@
 
     async function toggleStudentTuStatus(username, field) {
       if (currentUser.role !== 'tu_admin' && currentUser.role !== 'headmaster') return;
-      const records = JSON.parse(localStorage.getItem(STORE_KEYS.TU_RECORDS) || '{}');
+      const records = JSON.parse(safeStorage.getItem(STORE_KEYS.TU_RECORDS) || '{}');
       records[username] = records[username] || { sppStatus: 'BELUM', bookStatus: 'BELUM', note: '' };
       records[username][field] = records[username][field] === 'LUNAS' ? 'BELUM' : 'LUNAS';
-      localStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify(records));
+      safeStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify(records));
       if (sb) {
         await sb.from('tu_records').upsert({
           username,
@@ -2272,10 +2333,10 @@
     }
 
     async function updateStudentTuNote(username, noteVal) {
-      const records = JSON.parse(localStorage.getItem(STORE_KEYS.TU_RECORDS) || '{}');
+      const records = JSON.parse(safeStorage.getItem(STORE_KEYS.TU_RECORDS) || '{}');
       records[username] = records[username] || { sppStatus: 'BELUM', bookStatus: 'BELUM', note: '' };
       records[username].note = noteVal;
-      localStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify(records));
+      safeStorage.setItem(STORE_KEYS.TU_RECORDS, JSON.stringify(records));
       if (sb) {
         await sb.from('tu_records').upsert({
           username,
@@ -2288,7 +2349,7 @@
     }
 
     function renderTuSection() {
-      const tariff = JSON.parse(localStorage.getItem(STORE_KEYS.TU_TARIFF) || '{"spp":150000,"book":450000}');
+      const tariff = JSON.parse(safeStorage.getItem(STORE_KEYS.TU_TARIFF) || '{"spp":150000,"book":450000}');
       document.getElementById('tu-tariff-caption').textContent =
         `Tarif Aktif: SPP Rp ${tariff.spp.toLocaleString('id-ID')}/bulan • Paket Buku Rp ${tariff.book.toLocaleString('id-ID')}/tahun`;
 
@@ -2300,7 +2361,7 @@
         document.getElementById('tu-set-book').value = tariff.book;
       }
 
-      const records = JSON.parse(localStorage.getItem(STORE_KEYS.TU_RECORDS) || '{}');
+      const records = JSON.parse(safeStorage.getItem(STORE_KEYS.TU_RECORDS) || '{}');
       let students = getUsers().filter(u => u.role === 'student');
       if (currentUser.role === 'student') {
         students = students.filter(s => s.username === currentUser.username);
@@ -3838,7 +3899,7 @@
     }
 
     async function approvePendingUser(idx) {
-      const pending = JSON.parse(localStorage.getItem(STORE_KEYS.PENDING) || '[]');
+      const pending = JSON.parse(safeStorage.getItem(STORE_KEYS.PENDING) || '[]');
       const item = pending.splice(idx, 1)[0];
       if (!item) return;
       if (sb) {
@@ -3847,14 +3908,14 @@
       const users = getUsers();
       users.push(item);
       saveUsers(users);
-      localStorage.setItem(STORE_KEYS.PENDING, JSON.stringify(pending));
+      safeStorage.setItem(STORE_KEYS.PENDING, JSON.stringify(pending));
       playSfx('notify');
       showToast(`Akun ${item.fullName} disetujui!`, 'success');
       renderUserManagement();
     }
 
     function renderUserManagement() {
-      const pending = JSON.parse(localStorage.getItem(STORE_KEYS.PENDING) || '[]');
+      const pending = JSON.parse(safeStorage.getItem(STORE_KEYS.PENDING) || '[]');
       document.getElementById('pending-users-list').innerHTML = pending.length === 0
         ? `<p class="text-xs text-slate-500">Tidak ada pendaftaran baru yang menunggu persetujuan.</p>`
         : pending.map((p, idx) => `
